@@ -2,6 +2,7 @@ import {
     assertVersion, compare, conflict, distinct, find, forbid, invalid, save,
     type Actor,type Declared,type Handoff,type Intake,type Item,type Order,type Photo,type State,
 } from '../model.js';
+import { splitsOf } from './combination.js';
 
 export function registerOrder(state:State,data:{id:string;destination:string;policy:string;items:Declared[]},actor:Actor,at:number) {
     const seller=find(state.merchants,actor.id,'merchant');
@@ -30,7 +31,7 @@ export function registerOrder(state:State,data:{id:string;destination:string;pol
     return order;
 }
 
-export function authorization(state:State,item:Item,actor:Actor) {
+export function authorization(state:State,item:Item,actor:Actor,purpose:'trace'|'certificate'='trace') {
     const order=find(state.orders,item.order,'order');
     if (actor.role==='merchant' && order.merchant!==actor.id) {
         forbid('不能读取或处理其他商家的订单');
@@ -38,8 +39,11 @@ export function authorization(state:State,item:Item,actor:Actor) {
     if (actor.role==='lab' && !item.assignments.some(id=>state.assignments[id].lab===actor.id)) {
         forbid('机构没有处理过此实物');
     }
-    if (actor.role==='carrier' && !Object.values(state.waybills).some(row=>row.carrier===actor.id && row.items.includes(item.definition.id))) {
-        forbid('承运人未被分配这件实物');
+    if (actor.role==='carrier' && purpose==='trace') {
+        const assigned=Object.values(state.waybills).some(row=>row.carrier===actor.id && row.items.includes(item.definition.id));
+        if (!assigned) {
+            forbid('承运人未被分配这件实物');
+        }
     }
     return order;
 }
@@ -96,7 +100,10 @@ export function orderView(state:State,id:string,actor:Actor) {
     }
     const items=order.items.map(id=>{
         const item=find(state.items,id,'item');
-        return {id,status:item.status,revision:item.revision,issue:item.issue,certificate:item.certificate};
+        const split=splitsOf(state,id)[0];
+        return {id,status:item.status,revision:item.revision,issue:item.issue,certificate:item.certificate,
+            set:Object.values(state.sets).find(row=>row.order===order.id&&row.components.includes(id)&&!split)?.id,
+            split:split?.id,setCertificate:item.setCertificate};
     });
     const counts:Partial<Record<Item['status'],number>>={};
     for (const item of items) {

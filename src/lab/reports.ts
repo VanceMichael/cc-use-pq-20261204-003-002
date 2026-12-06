@@ -3,6 +3,7 @@ import {
     type Actor,type Finding,type Material,type Report,type State,
 } from '../model.js';
 import { usablePhotos } from '../orders/intake.js';
+import { activeSerials,setOf,splitsOf } from '../orders/combination.js';
 
 interface EvidenceInput {
     id:string;
@@ -54,8 +55,10 @@ export function submitReport(state:State,id:string,expected:number,data:Evidence
         Math.abs(item.definition.weightMg-data.measuredMg)>order.policy.toleranceMg) {
         reasons.push('weight_mismatch');
     }
+    const basis=assigned.basis;
+    const split=basis?.membership==='separate'?basis.split:undefined;
     const report:Report={...data,item:assigned.item,assignment:id,lab:actor.id,at,
-        conforms:!reasons.length,reasons};
+        conforms:!reasons.length,reasons,basis,split};
     save(state.reports,report.id,report);
     assigned.state='completed';
     assigned.reported=report.id;
@@ -65,6 +68,28 @@ export function submitReport(state:State,id:string,expected:number,data:Evidence
     item.issue=report.conforms?undefined:reasons.join(',');
     item.revision+=1;
     return report;
+}
+
+/** Whether a returned report still matches the item's present configuration. */
+export function reportBasisDrift(state:State,report:Report) {
+    const split=splitsOf(state,report.item)[0];
+    const set=setOf(state,report.item);
+    const live=split?'separate':set?'set':'none';
+    const basis=report.basis;
+    if (!basis) {
+        return {stale:false,basis:undefined,current:{membership:live}};
+    }
+    let stale=basis.membership!==live;
+    if (!stale&&basis.membership==='separate'&&basis.split!==split?.id) {
+        stale=true;
+    }
+    if (!stale&&basis.membership==='set') {
+        const serials=set?activeSerials(state,set) as string[]:[];
+        stale=!set||set.id!==basis.set||(basis.serials??[]).length!==serials.length
+            ||(basis.serials??[]).some((seal,index)=>serials[index]!==seal);
+    }
+    return {stale,basis,current:{membership:live,set:set?.id,split:split?.id,
+        serials:set?activeSerials(state,set) as string[]:undefined}};
 }
 
 export function labDesk(state:State,id:string,at:number,includeClosed:boolean) {

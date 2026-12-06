@@ -3,7 +3,23 @@ import {
     type Actor,type Assignment,type Item,type Lab,type Merchant,type Policy,type State,
 } from '../model.js';
 import { transfer } from '../orders/intake.js';
-import type { Photo } from '../model.js';
+import { activeSerials,setOf,splitsOf } from '../orders/combination.js';
+import type { ConfigBasis,Photo } from '../model.js';
+
+/** Records the physical configuration the lab receives the piece in. */
+export function configurationBasis(state:State,itemId:string):ConfigBasis {
+    const item=find(state.items,itemId,'item');
+    const set=setOf(state,itemId);
+    if (set) {
+        return {membership:'set',set:set.id,setRevision:set.revision,
+            serials:activeSerials(state,set) as string[]};
+    }
+    const split=splitsOf(state,itemId)[0];
+    if (split) {
+        return {membership:'separate',set:split.set,split:split.id};
+    }
+    return {membership:'none'};
+}
 
 export function registerMerchant(state:State,merchant:Merchant) {
     distinct(merchant.allowed,'material','商家品类重复');
@@ -65,6 +81,9 @@ export function assign(state:State,itemId:string,expected:number,id:string,at:nu
     if (item.status!=='received'||item.custodian!=='desk') {
         conflict('assignment_state','实物须在柜台保管并尚未分配');
     }
+    if (item.setCertificate&&state.setCertificates[item.setCertificate]?.revokedAt===undefined) {
+        conflict('set_certificate_active','该件仍由组合证书覆盖，不能单独送检或发运');
+    }
     if (Object.values(state.returns).some(row=>row.item===itemId&&row.acknowledgedAt===undefined)) {
         conflict('pending_return','已有待商家签收的退回凭据');
     }
@@ -75,7 +94,8 @@ export function assign(state:State,itemId:string,expected:number,id:string,at:nu
     if (!selected) {
         conflict('no_lab','无独立且容量充足的检测机构');
     }
-    const assignment:Assignment={id,item:itemId,lab:selected.lab,openedAt:at,due:selected.due,state:'created'};
+    const assignment:Assignment={id,item:itemId,lab:selected.lab,openedAt:at,due:selected.due,state:'created',
+        basis:configurationBasis(state,itemId)};
     save(state.assignments,id,assignment);
     item.status='assigned';
     item.assignments.push(id);

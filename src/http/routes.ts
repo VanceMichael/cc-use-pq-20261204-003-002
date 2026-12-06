@@ -14,10 +14,13 @@ import { deskQueue,trace } from '../orders/trace.js';
 import { assign,cancelAssignment,labOptions,overdueAssignments,registerLab,registerMerchant,
     registerPolicy,returnSample,submitSample } from '../lab/dispatch.js';
 import { labDesk,submitReport } from '../lab/reports.js';
-import { certificateView,issue,revoke } from '../release/certificate.js';
+import { certificateView,issue,revoke,setCertificateView,splitCertificateView } from '../release/certificate.js';
 import { accept,dispatch,waybillView } from '../release/shipping.js';
 import { auditRelease } from '../release/audit.js';
 import { clearHold,suspend } from '../release/holds.js';
+import {
+    amendSet,compareComponents,declareSet,issueSetCertificate,revokeSetCertificate,setIndex,setView,splitHistory,splitSet,
+} from '../orders/sets.js';
 import type { Journal } from '../store/journal.js';
 import * as f from './fields.js';
 
@@ -49,6 +52,51 @@ export const routes:Route[]=[
     {method:'POST',name:'order',pattern:/^\/orders$/,roles:['merchant'],
         run:({state,data,actor,now})=>registerOrder(state,{id:f.id(data.id),destination:f.id(data.destination),
             policy:f.id(data.policy),items:f.list(data.items,f.piece,1,30,'送检实物')},actor,now)},
+    {method:'POST',name:'set',pattern:/^\/sets$/,roles:['merchant'],
+        run:({state,data,actor,now})=>declareSet(state,{id:f.id(data.id),order:f.id(data.order),
+            label:f.text(data.label,'组合名称',80),components:f.strings(data.components,'组合组件',2,30),
+            separable:f.strings(data.separable,'可拆组件',1,30),
+            matching:f.text(data.matching,'配对外观承诺',180)},actor,now)},
+    {method:'POST',name:'set_amend',pattern:/^\/sets\/([^/]+)\/declare$/,roles:['merchant'],
+        run:({state,data,actor,key})=>amendSet(state,key,{expected:f.revision(data.expected),
+            separable:data.separable===undefined?undefined:f.strings(data.separable,'可拆组件',1,30),
+            locked:f.lockedGroups(data.locked),
+            matching:data.matching===undefined?undefined:f.text(data.matching,'配对外观承诺',180)},actor)},
+    {method:'POST',name:'set_check',pattern:/^\/sets\/([^/]+)\/checks$/,roles:['desk'],
+        run:({state,data,actor,now,key})=>compareComponents(state,key,{id:f.id(data.id),
+            expected:f.revision(data.expected),appearance:f.text(data.appearance,'配对外观结论',180),
+            outcome:f.choose(data.outcome,['pass','fail','uncertain'] as const,'配对结论'),
+            photos:f.photos(data.photos)},actor,now)},
+    {method:'POST',name:'set_split',pattern:/^\/sets\/([^/]+)\/splits$/,roles:['merchant','desk'],
+        run:({state,data,actor,now,key})=>splitSet(state,key,{id:f.id(data.id),
+            expected:f.revision(data.expected),components:f.strings(data.components,'拆分组件',1,30),
+            reason:f.text(data.reason,'拆分理由',200),
+            retained:data.retained===undefined?[]:f.strings(data.retained,'拆分后仍成立的事实',0,20),
+            recheck:data.recheck===undefined?[]:f.strings(data.recheck,'须重新核对的事实',0,20),
+            photos:f.photos(data.photos)},actor,now)},
+    {method:'POST',name:'set_certificate',pattern:/^\/sets\/([^/]+)\/certificate$/,roles:['desk'],
+        run:({state,data,actor,now,key})=>issueSetCertificate(state,key,f.revision(data.expected),
+            f.id(data.id),actor,now)},
+    {method:'POST',name:'set_revoke',pattern:/^\/set-certificates\/([^/]+)\/revoke$/,roles:['desk'],
+        run:({state,data,now,key})=>revokeSetCertificate(state,key,f.revision(data.expected),
+            f.text(data.reason,'撤证理由'),now)},
+    {method:'GET',name:'sets',pattern:/^\/sets$/,roles:['merchant','desk'],
+        run:({state,actor})=>setIndex(state,actor)},
+    {method:'GET',name:'set_view',pattern:/^\/sets\/([^/]+)$/,roles:['merchant','desk'],
+        run:({state,actor,key})=>setView(state,key,actor)},
+    {method:'GET',name:'item_splits',pattern:/^\/items\/([^/]+)\/splits$/,roles:['desk','merchant'],
+        run:({state,actor,key})=>{
+            const item=find(state.items,key,'item');
+            const order=find(state.orders,item.order,'order');
+            if (actor.role==='merchant'&&order.merchant!==actor.id) {
+                forbid('不能读取其他商家的拆分记录');
+            }
+            return splitHistory(state,key);
+        }},
+    {method:'GET',name:'set_certificate_view',pattern:/^\/set-certificates\/([^/]+)$/,roles:['merchant','desk','carrier'],
+        run:({state,key,actor})=>setCertificateView(state,key,actor)},
+    {method:'GET',name:'split_certificate_view',pattern:/^\/certificates\/([^/]+)\/split$/,roles:['merchant','desk','carrier'],
+        run:({state,key,actor})=>splitCertificateView(state,key,actor)},
     {method:'POST',name:'arrive',pattern:/^\/items\/([^/]+)\/receive$/,roles:['desk'],
         run:({state,data,actor,now,key})=>intake(state,key,f.revision(data.expected),{
             label:f.text(data.label,'标签',80),seal:f.id(data.seal),appearance:f.text(data.appearance,'外观',180),

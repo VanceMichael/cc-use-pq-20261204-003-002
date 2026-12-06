@@ -1,4 +1,5 @@
-import { compare,type State } from '../model.js';
+import { compare,find,type State } from '../model.js';
+import { activeComponents,setOf,splitsOf } from '../orders/combination.js';
 
 interface Issue {
     id:string;
@@ -14,9 +15,14 @@ export function auditRelease(state:State) {
         }
         bill.items.forEach((id,index)=>{
             const item=state.items[id];
-            const cert=state.certificates[bill.certificates[index]];
-            if (!item||!cert||cert.item!==id||cert.serial!==bill.seals[index]) {
+            const setId=bill.setCertificates?.[index]??null;
+            const serial=setId?state.setCertificates[setId]?.serials[index]:
+                state.certificates[bill.certificates[index]]?.serial;
+            if (!item||serial===undefined||serial!==bill.seals[index]) {
                 issues.push({id,kind:'invalid_waybill_binding'});
+            }
+            if (setId&&state.setCertificates[setId]?.components[index]!==id) {
+                issues.push({id,kind:'invalid_set_binding'});
             }
             if (bill.rejectedAt===undefined&&waybillsByItem.has(id)) {
                 issues.push({id,kind:'double_shipment'});
@@ -52,6 +58,27 @@ export function auditRelease(state:State) {
         }
         if (item.status==='shipped'&&!waybillsByItem.has(id)) {
             issues.push({id,kind:'missing_waybill'});
+        }
+        // A sealed item sits in exactly one configuration: attached to its
+        // original combination, or released from it. Never both.
+        const split=splitsOf(state,id)[0];
+        if (split&&setOf(state,id)) {
+            issues.push({id,kind:'split_still_attached'});
+        }
+        if (split&&!split.serialsBefore.includes(item.intake?.seal??'')) {
+            issues.push({id,kind:'invalid_split'});
+        }
+        const setDocument=item.setCertificate?state.setCertificates[item.setCertificate]:undefined;
+        if (setDocument&&setDocument.revokedAt===undefined) {
+            if (item.status!=='certified'&&item.status!=='shipped') {
+                issues.push({id,kind:'set_certificate_state'});
+            }
+            if (!activeComponents(state,find(state.sets,setDocument.set,'set')).includes(id)) {
+                issues.push({id,kind:'set_certificate_detached'});
+            }
+        }
+        if (item.status==='certified'&&!item.certificate&&!setDocument) {
+            issues.push({id,kind:'certificate_missing'});
         }
         for (const assigned of item.assignments) {
             const work=state.assignments[assigned];

@@ -70,11 +70,24 @@ export function confirmDelivery(state:State,id:string,proof:{id:string;recipient
     }
     const entries=bill.items.map((key,i)=>{
         const item=find(state.items,key,'item');
-        const certificate=activeCertificate(state,item);
-        if (certificate.id!==bill.certificates[i]||item.custodian!=='carrier:'+actor.id||openHolds(state,key).length) {
+        const setId=bill.setCertificates?.[i]??null;
+        let certificate:string;
+        if (setId) {
+            const document=find(state.setCertificates,setId,'set_certificate');
+            if (document.revokedAt!==undefined||document.components[i]!==key||item.custodian!=='carrier:'+actor.id) {
+                conflict('delivery_hold','组合证书已撤销或运单至少一项已不允许送达');
+            }
+            certificate=setId;
+        } else {
+            certificate=activeCertificate(state,item).id;
+        }
+        if (!setId&&certificate!==bill.certificates[i]) {
             conflict('delivery_hold','运单至少一项已不允许送达');
         }
-        return {item:key,seal:bill.seals[i],certificate:certificate.id};
+        if (item.custodian!=='carrier:'+actor.id||openHolds(state,key).length) {
+            conflict('delivery_hold','运单至少一项已不允许送达');
+        }
+        return {item:key,seal:bill.seals[i],certificate};
     });
     const receipt:DeliveryReceipt={id:proof.id,waybill:id,carrier:actor.id,recipient:proof.recipient,at,items:entries};
     return save(state.deliveries,proof.id,receipt);
@@ -86,9 +99,11 @@ export function carrierDesk(state:State,actor:Actor,after:string|undefined,limit
     const receipts=new Map(Object.values(state.deliveries).map(row=>[row.waybill,row]));
     const rows=bills.slice(0,limit).map(bill=>{
         const receipt=receipts.get(bill.id);
-        const stopped=bill.items.some(key=>{
+        const stopped=bill.items.some((key,i)=>{
             const item=find(state.items,key,'item');
-            const valid=item.certificate&&state.certificates[item.certificate]?.revokedAt===undefined;
+            const setId=bill.setCertificates?.[i]??null;
+            const valid=setId?state.setCertificates[setId]?.revokedAt===undefined:
+                item.certificate&&state.certificates[item.certificate]?.revokedAt===undefined;
             return !valid||openHolds(state,key).length>0;
         });
         const next=receipt?'delivered':bill.rejectedAt!==undefined?'returned':stopped?

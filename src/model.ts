@@ -66,6 +66,8 @@ export interface Item {
     assignments: string[];
     reports: string[];
     certificate?: string;
+    /** A combination certificate currently covering this component. */
+    setCertificate?: string;
     issue?: string;
 }
 export interface Assignment {
@@ -77,6 +79,19 @@ export interface Assignment {
     state: 'created' | 'working' | 'completed' | 'cancelled';
     reported?: string;
     closedAt?: number;
+    /** Physical configuration of the item when the sample was handed over. */
+    basis?: ConfigBasis;
+}
+
+/** What the lab actually received: a member of a combination, an already
+ * separated component, or an ordinary single piece. */
+export interface ConfigBasis {
+    membership: 'set' | 'separate' | 'none';
+    set?: string;
+    setRevision?: number;
+    split?: string;
+    /** Seals of all set members at the time of handoff. */
+    serials?: string[];
 }
 export interface Finding {
     check: Check;
@@ -96,6 +111,10 @@ export interface Report {
     at: number;
     conforms: boolean;
     reasons: string[];
+    /** Configuration the lab operated under; stale evidence names the split it predates. */
+    basis?: ConfigBasis;
+    /** Split that had already happened when the sample was handed over. */
+    split?: string;
 }
 export interface Certificate {
     id: string;
@@ -111,13 +130,87 @@ export interface Certificate {
     issuedBy: string;
     revokedAt?: number;
     revokeReason?: string;
+    /** Set the report described and that the piece has since left, when applicable. */
+    split?: string;
 }
+
+/**
+ * A merchant-declared combination sold as one lot. `components` are the
+ * physical pieces; `locked` records which of them were promised to travel
+ * together. A component may be decoupled only while it is still whole (never
+ * after it has been inspected as part of the combination).
+ */
+export interface SetDeclaration {
+    id: string;
+    order: string;
+    label: string;
+    components: string[];
+    /** Components the counter may separate from the combination, and only these. */
+    separable: string[];
+    /** Components the merchant requires to be delivered together, in order. */
+    locked: {members: string[]; reason: string}[];
+    /** Color/appearance promise that only holds while all components are together. */
+    matching: string;
+    createdBy: string;
+    createdAt: number;
+    revision: number;
+}
+
+export interface SetCheck {
+    id: string;
+    set: string;
+    /** Ordered component fingerprints actually compared, by physical seal. */
+    serials: string[];
+    appearance: string;
+    photos: Photo[];
+    outcome: 'pass' | 'fail' | 'uncertain';
+    at: number;
+    by: string;
+}
+
+/** An authorised separation of components from their original set. */
+export interface Split {
+    id: string;
+    set: string;
+    components: string[];
+    reason: string;
+    /** The set revision the split was decided against. */
+    setRevision: number;
+    /** The composition (ordered seals) as it stood just before the split. */
+    serialsBefore: string[];
+    /** Appearance facts that remain true for the piece as it left the set. */
+    retained: string[];
+    /** Facts that must be re-photographed or re-checked before separate certification. */
+    recheck: string[];
+    /** Photographs of the separated piece with its original seal visible. */
+    photos: Photo[];
+    at: number;
+    by: string;
+}
+
+export interface SetCertificate {
+    id: string;
+    set: string;
+    order: string;
+    policy: string;
+    components: string[];
+    serials: string[];
+    check: string;
+    evidenceDigest: string;
+    issuedAt: number;
+    issuedBy: string;
+    revokedAt?: number;
+    revokeReason?: string;
+}
+
 export interface Waybill {
     id: string;
     carrier: string;
     items: string[];
     certificates: string[];
     seals: string[];
+    /** Present when the certificate covering each piece is a set certificate. */
+    setCertificates?: (string|null)[];
     destination: string;
     at: number;
     acceptedAt?: number;
@@ -183,14 +276,18 @@ export interface State {
     deliveries: Record<string, DeliveryReceipt>;
     returns: Record<string, import('./orders/returns.js').ReturnNotice>;
     briefings: Record<string, import('./orders/briefing.js').Briefing>;
-
+    sets: Record<string, SetDeclaration>;
+    setChecks: Record<string, SetCheck>;
+    splits: Record<string, Split>;
+    setCertificates: Record<string, SetCertificate>;
 }
 export const checks: Check[] = ['identity','material','weight','appearance'];
 export const materials: Material[] = ['jade','crystal','pearl','gold','silver'];
 
 export function initial(): State {
     return {policies:{},merchants:{},labs:{},orders:{},items:{},assignments:{},
-        reports:{},certificates:{},waybills:{},holds:{},seals:{},incidents:{},inventory:{},deliveries:{},returns:{},briefings:{}};
+        reports:{},certificates:{},waybills:{},holds:{},seals:{},incidents:{},inventory:{},deliveries:{},
+        returns:{},briefings:{},sets:{},setChecks:{},splits:{},setCertificates:{}};
 }
 
 export class DeskError extends Error {

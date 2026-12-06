@@ -15,7 +15,7 @@ npm start
 
 默认端口为 3000，仅监听 `127.0.0.1`。环境变量 `PORT` 和 `INSPECTION_DB` 指定端口和 SQLite 文件。本地可信客户端声明 `X-Inspection-User` 与 `X-Inspection-Role`。岗位为 `merchant`、`desk`、`lab` 或 `carrier`。写入使用 JSON 与 `Idempotency-Key`，同一岗位、员工和请求编号重放完全相同的操作可取回原回执。校验失败不消耗业务版本。带 `expected` 的操作须使用当前物件版本，避免陈旧交割覆盖新的事实。
 
-业务时间为 Unix 分钟整数。重量为毫克。监测时段为开始包含、终点不包含。同一封条只登记到一个物件。影像条目使用 {id, digest, caption}，要求多视角的操作不能重复使用同一摘要。实验室只看到自己经手的项目和证据，柜台可查看完整链路。
+业务时间为 Unix 分钟整数。重量为毫克。监测时段为开始包含、终点不包含。同一封条只登记到一个物件。影像条目使用 {id, digest, caption}，要求多视角的操作不能重复使用同一摘要。实验室只看到自己经手的项目和证据，柜台可查看完整链路。未登记组合的订单仍逐件办理。
 
 ## 办理顺序
 
@@ -26,9 +26,16 @@ npm start
 5. 若报告或实物待核对，可通过 `POST /items/:id/holds` 暂停待办，以 `POST /holds/:id/resolve` 保存处理理由。机构发现异常可提交 `POST /assignments/:id/incident`，经原机构退样后由柜台在 `/incidents/:id/close` 决定重派或退回。柜台发出 `return-notice` 后由原商家核对封条并签收。
 6. 柜台盘点先读取 `GET /desk/inventory`，再以当时封条和版本提交扫描。缺件可自动形成冻结单。通知由 `POST /items/:id/briefings` 针对真实业务事实签发，商家可在 `GET /briefings` 查阅并签收。
 
+## 组套与拆分
+
+商家可在订单实物入场前用 `POST /sets` 登记组合：列出全部组件、实际允许单独拆出的组件和配对外观承诺。`POST /sets/:id/declare` 追加须同行出库的组件组；可拆范围只能在实物入场前修改。套装内每件仍按单件登记、送检和出报告：`POST /sets/:id/checks` 只比对当时同在柜台的原组件，记录并排影像与配对结论。`POST /sets/:id/splits` 由商家或柜台按可拆范围办理拆分，同时保存拆分前的封条构成、仍然成立的外观事实和必须重新拍照核对的项。
+
+`POST /sets/:id/certificate` 在全部剩余组件各自合格、且配对结论仍对应当前构成时签发组合证书，组件各自转为已出证。组合证书只能覆盖整组：`POST /waybills` 须同时列入全部剩余组件，单件报告不能签收组合，一份只列耳坠的运单也不能签收项链。`GET /desk/orders/:id/status` 返回仍欠的实物、在途实物和每套可出库状态；`GET /sets/:id` 和 `GET /items/:id/splits` 保留拆分前后事实。拆分后的组件按普通单件办理，报告须在拆分后重新采集；`GET /items/:id` 会标明报告依据的组合状态是否已过期。未登记组合的订单继续逐件办理。
+
 ## 查询
 
 - `GET /orders/:id` 查订单进度，`GET /items/:id` 查实物及交接，`/items/:id/evidence` 查影像出现在哪些步骤。
+- `GET /sets` 与 `GET /sets/:id` 查组合登记、可拆范围、配对影像、拆分和组合证书；`GET /items/:id/splits` 查某件离开原组合时仍成立的事实；`GET /set-certificates/:id` 与 `/certificates/:id/split` 查组合证书和拆分后单件证书分别依据什么。
 - `GET /desk/queue` 区分待送样、待归还、待签发和不能放行。 `/desk/operations` 按订单列出需要处理的异常。
 - `GET /labs/:id/work` 查机构任务，`/labs/:id/load?from=...&to=...` 核对历史在手任务，`/desk/report-coverage` 看必检覆盖。
 - `GET /waybills/:id/proof` 核对出库影像链、证书和送达。 `GET /desk/reconcile` 检查实物、报告与所有运单的登记关系。

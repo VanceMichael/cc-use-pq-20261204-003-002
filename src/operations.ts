@@ -1,5 +1,50 @@
 import { compare,find,type State } from './model.js';
 import { openHolds } from './release/certificate.js';
+import { activeComponents,currentSetCheck,setStatus,splitsOf } from './orders/combination.js';
+
+interface Action {item:string;action:string;source?:string;since:number}
+
+/**
+ * Set-level work. A combination whose members are all still attached must be
+ * handled as a whole; once a member leaves (split) that member is ordinary.
+ */
+function setActions(state:State,id:string):Action[] {
+    return Object.values(state.sets).filter(row=>row.order===id).flatMap(set=>{
+        const active=activeComponents(state,set);
+        if (active.length<2) {
+            return [];
+        }
+        const rows:Action[]=[];
+        const {fresh}=currentSetCheck(state,set);
+        const members=active.map(key=>find(state.items,key,'item'));
+        const coverage=active.map(key=>{
+            const id=state.items[key].setCertificate;
+            const document=id?state.setCertificates[id]:undefined;
+            return document?.revokedAt===undefined?document?.id:undefined;
+        });
+        for (const bill of Object.values(state.waybills)) {
+            const onBill=active.filter(key=>bill.items.includes(key));
+            if (onBill.length&&onBill.length<active.length) {
+                rows.push({item:onBill[0],action:'recall_partial_delivery',source:bill.id,since:bill.at});
+            }
+        }
+        const atDesk=members.filter(item=>item.custodian==='desk'&&!splitsOf(state,item.definition.id).length);
+        if (atDesk.length===members.length&&members.every(item=>item.status==='certified')&&
+            coverage.some(value=>value===undefined)) {
+            rows.push({item:members[0].definition.id,action:fresh?'issue_set_certificate':'repeat_pair_check',
+                source:set.id,since:Math.max(...members.map(item=>item.transfers.at(-1)?.at??set.createdAt))});
+        } else if (atDesk.length===members.length&&members.every(item=>item.status==='received')) {
+            rows.push({item:atDesk[0].definition.id,action:'reattach_or_split',source:set.id,
+                since:Math.max(...members.map(item=>item.transfers.at(-1)?.at??set.createdAt))});
+        } else if (members.every(item=>!splitsOf(state,item.definition.id).length)&&
+            members.some(item=>['assigned','inspected','held'].includes(item.status)||
+                item.custodian?.startsWith('lab:'))) {
+            rows.push({item:members[0].definition.id,action:'finish_member_checks',source:set.id,
+                since:Math.max(...members.map(item=>item.transfers.at(-1)?.at??set.createdAt))});
+        }
+        return rows;
+    });
+}
 
 function parts(state:State,id:string,now:number) {
     const order=find(state.orders,id,'order');
@@ -33,16 +78,19 @@ function parts(state:State,id:string,now:number) {
         }
         return rows;
     });
-    return {order,items,actions};
+    return {order,items,actions,setActions:setActions(state,id)};
 }
 
 export function orderHealth(state:State,id:string,now:number) {
-    const {order,items,actions}=parts(state,id,now);
+    const {order,items,actions,setActions:setRows}=parts(state,id,now);
     const lookup=new Set(order.items);
     const activeWaybills=Object.values(state.waybills).filter(row=>row.rejectedAt===undefined&&row.items.some(key=>lookup.has(key)));
     const delivered=Object.values(state.deliveries).flatMap(row=>row.items.filter(entry=>lookup.has(entry.item)));
     const returned=items.filter(value=>value.item.status==='returned').map(value=>value.key);
-    const incidents=actions.sort((a,b)=>a.since-b.since||compare(a.item,b.item)||compare(a.action,b.action));
+    const incidents=[...actions,...setRows].sort((a,b)=>a.since-b.since||compare(a.item,b.item)||compare(a.action,b.action));
+    const sets=Object.values(state.sets).filter(row=>row.order===id).map(set=>setStatus(state,set));
+    const outstanding=items.filter(value=>!delivered.some(row=>row.item===value.key)
+        &&!returned.includes(value.key)).map(value=>value.key);
     return {
         order:id,
         merchant:order.merchant,
@@ -51,6 +99,8 @@ export function orderHealth(state:State,id:string,now:number) {
         delivered:delivered.map(row=>row.item).sort(compare),
         returned,
         dispatched:activeWaybills.flatMap(row=>row.items.filter(key=>lookup.has(key))).sort(compare),
+        outstanding:outstanding.sort(compare),
+        sets,
         complete:delivered.length+returned.length===items.length&&!incidents.length,
         actions:incidents,
     };

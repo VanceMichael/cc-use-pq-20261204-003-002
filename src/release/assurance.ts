@@ -3,8 +3,9 @@ import {
 } from '../model.js';
 import { fingerprint } from '../store/journal.js';
 import { openHolds } from './certificate.js';
+import { activeSerials } from '../orders/combination.js';
 
-type Cause='no_report'|'not_conforming'|'material'|'weight'|'chain'|'stopped'|'revoked'|'certificate'|'delivery';
+type Cause='no_report'|'not_conforming'|'material'|'weight'|'chain'|'stopped'|'revoked'|'certificate'|'delivery'|'check'|'component';
 
 function unique(values:Cause[]) {
     return [...new Set(values)];
@@ -66,26 +67,73 @@ function chainAt(item:Item,bill:Waybill,expected:string) {
     return false;
 }
 
+function checkSet(state:State,item:Item,setId:string,index:number) {
+    const document=state.setCertificates[setId];
+    if (!document) {
+        return ['no_report' as const];
+    }
+    const issues:Cause[]=[];
+    if (document.components[index]!==item.definition.id||document.serials[index]!==item.intake?.seal) {
+        issues.push('certificate');
+    }
+    const set=state.sets[document.set];
+    if (!set) {
+        return ['chain' as const];
+    }
+    const check=state.setChecks[document.check];
+    const serials=activeSerials(state,set);
+    if (!check||check.outcome!=='pass'||check.serials.length!==serials.length
+        ||check.serials.some((seal,slot)=>serials[slot]!==seal)) {
+        issues.push('check');
+    }
+    // Every component keeps its own lab report; the set certificate chains them.
+    for (const key of document.components) {
+        const member=state.items[key];
+        const report=member.reports.at(-1)?state.reports[member.reports.at(-1)!]:undefined;
+        if (!report||!report.conforms||report.item!==key||report.seal!==member.intake?.seal) {
+            issues.push('component');
+            continue;
+        }
+        const job=state.assignments[report.assignment];
+        const back=member.transfers.find(row=>row.purpose==='lab_return'&&row.at>=report.at
+            &&row.from==='lab:'+report.lab);
+        if (!job||job.item!==key||job.reported!==report.id||job.lab!==report.lab||!back) {
+            issues.push('chain');
+        }
+        if (report.split!==undefined||report.basis?.membership==='separate') {
+            issues.push('component');
+        }
+        if (report.basis?.membership==='set'&&report.basis.set!==set.id) {
+            issues.push('component');
+        }
+    }
+    if (document.revokedAt!==undefined) {
+        issues.push('revoked');
+    }
+    return issues;
+}
+
 function releaseHistory(state:State,bill:Waybill) {
     const delivery=Object.values(state.deliveries).find(row=>row.waybill===bill.id);
     const pieces=bill.items.map((key,i)=>{
         const item=find(state.items,key,'item');
         const id=bill.certificates[i];
-        const cert=state.certificates[id];
-        const issues:Cause[]=cert?checkReport(state,item,id):['certificate'];
+        const setId=bill.setCertificates?.[i]??null;
+        const cert=setId?undefined:state.certificates[id];
+        const issues:Cause[]=setId?checkSet(state,item,setId,i):cert?checkReport(state,item,id):['certificate'];
         if (!chainAt(item,bill,bill.seals[i])) {
             issues.push('chain');
         }
         if (openHolds(state,key).length) {
             issues.push('stopped');
         }
-        if (cert?.revokedAt!==undefined) {
+        if (!setId&&cert?.revokedAt!==undefined) {
             issues.push('revoked');
         }
         if (delivery&&!delivery.items.some(row=>row.item===key&&row.seal===bill.seals[i]&&row.certificate===id)) {
             issues.push('delivery');
         }
-        return {item:key,seal:bill.seals[i],certificate:id,issues:unique(issues)};
+        return {item:key,seal:bill.seals[i],certificate:id,set:setId,issues:unique(issues)};
     });
     return {waybill:bill,delivery,pieces,attention:pieces.some(r=>r.issues.length)};
 }

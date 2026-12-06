@@ -4,6 +4,9 @@ import {
 import { authorization } from './intake.js';
 import { openHolds } from '../release/certificate.js';
 import { labOptions } from '../lab/dispatch.js';
+import { setOf,splitsOf } from './combination.js';
+import { splitHistory } from './sets.js';
+import { reportBasisDrift } from '../lab/reports.js';
 
 function findings(state:State,item:Item) {
     return item.reports.map(id=>find(state.reports,id,'report'));
@@ -17,11 +20,15 @@ export function trace(state:State,id:string,actor:Actor) {
     }
     if (actor.role==='lab') {
         return {id,definition:item.definition,serial:item.intake?.seal,status:item.status,revision:item.revision,
-            reports:findings(state,item).filter(report=>report.lab===actor.id)};
+            reports:findings(state,item).filter(report=>report.lab===actor.id).map(report=>({...report,
+                configuration:reportBasisDrift(state,report)})),
+            set:setOf(state,id)?.id,split:splitsOf(state,id)[0]?.id};
     }
     return {item,order:{id:order.id,merchant:order.merchant,policy:order.policy.id},
-        reports:findings(state,item),assignments:item.assignments.map(key=>state.assignments[key]),
-        holds:Object.values(state.holds).filter(row=>row.item===id)};
+        reports:findings(state,item).map(report=>({...report,configuration:reportBasisDrift(state,report)})),
+        assignments:item.assignments.map(key=>state.assignments[key]),
+        holds:Object.values(state.holds).filter(row=>row.item===id),
+        set:setOf(state,id)?.id,split:splitsOf(state,id)[0]?.id,splits:splitHistory(state,id)};
 }
 
 function pending(state:State,item:Item,at:number) {
@@ -51,10 +58,15 @@ function pending(state:State,item:Item,at:number) {
                 :{next:'await_lab_return',reason:'lab_has_item',ids:item.reports.slice(-1)};
         case 'certified':
             return holds.length?{next:'review',reason:'hold',ids:holds.map(row=>row.id)}
+                :setOf(state,id)?{next:'dispatch_set',reason:'set_certificate',
+                    ids:[item.setCertificate??(setOf(state,id)?.id??'')]}
                 :{next:'dispatch',reason:'active_certificate',ids:item.certificate?[item.certificate]:[]};
         case 'shipped': {
             const waybill=Object.values(state.waybills).find(row=>row.rejectedAt===undefined&&row.items.includes(id));
-            const certificate=item.certificate&&state.certificates[item.certificate];
+            const slot=waybill?.items.indexOf(id)??-1;
+            const setId=waybill?.setCertificates?.[slot]??null;
+            const certificate=setId?state.setCertificates[setId]:
+                item.certificate?state.certificates[item.certificate]:undefined;
             const problem=holds.length||!certificate||certificate.revokedAt!==undefined;
             return {next:waybill?.acceptedAt!==undefined?'shipped_history':problem?'review':'await_carrier',
                 reason:problem?'shipment_attention':'released',ids:waybill?[waybill.id]:[]};

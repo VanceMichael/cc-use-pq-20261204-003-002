@@ -83,6 +83,20 @@ export function finding(value:unknown) {
         result:text(data.result,'检查依据',500),photos:photos(data.photos)};
 }
 
+export function lockedGroups(value:unknown) {
+    if (value===undefined) {
+        return undefined;
+    }
+    return list(value,entry=>{
+        const row=object(entry);
+        return {members:list(row.members,id,1,10,'须同行组件'),reason:text(row.reason,'同行理由',120)};
+    },1,10,'同行约定');
+}
+
+export function strings(value:unknown,name:string,min=1,max=10) {
+    return list(value,id,min,max,name);
+}
+
 export function lab(data:Input):Lab {
     return {id:id(data.id),group:id(data.group),materials:list(data.materials,material,1,5,'机构材料'),
         checks:list(data.checks,check,1,4,'检查项'),

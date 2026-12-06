@@ -12,11 +12,13 @@ import type { Role } from '../src/model.js';
 export const today=Date.parse('2026-12-12T02:00:00Z')/60000;
 export const checks=['identity','material','weight','appearance'];
 export const photo=(id:string)=>({id,digest:createHash('sha256').update(id).digest('hex'),caption:'取样角度 '+id});
-export const labs={group:'g1',materials:['jade'],checks,limit:1,windows:[{start:today,end:today+900}]};
+export const labs={group:'g1',materials:['jade','pearl'],checks,limit:1,windows:[{start:today,end:today+900}]};
 export const rule={id:'std',required:checks,toleranceMg:20,deadlineMinutes:30,evidencePerFinding:1};
 export const object=(id:string,extra={})=>({id,label:'tag-'+id,material:'jade',appearance:'浅白椭圆',weightMg:8200,...extra});
 export const intake=(id:string,extra={})=>({expected:1,label:'tag-'+id,appearance:'浅白椭圆',weightMg:8198,seal:'seal-'+id,
     photos:[photo(id+'-a'),photo(id+'-b')],...extra});
+export const piecesOf=(app:Awaited<ReturnType<typeof system>>,ids:string[],expected:number)=>
+    ids.map(id=>app.piece(id,expected));
 export const findings=(omit?:string)=>checks.filter(value=>value!==omit).map(check=>({
     check,outcome:'pass',result:'独立观察确认',photos:[photo('finding-'+check)],
 }));
@@ -76,7 +78,7 @@ export async function system(t:TestContext) {
         async restart(){await stop(active.server);active=await start();},
         actual:(target:string,options?:RequestInit)=>fetch(active.base+target,options),
         async defaults(settings:{second?:boolean;limit?:number;excluded?:string[]}={}) {
-            await doIt('/merchants',{id:'seller',allowed:['jade'],name:'甲铺'});
+            await doIt('/merchants',{id:'seller',allowed:['jade','pearl'],name:'甲铺'});
             await doIt('/merchants',{id:'second',allowed:['jade','pearl'],name:'乙铺'});
             await doIt('/policies',rule);
             await doIt('/labs',{...labs,id:'lab-a',limit:settings.limit??1,excludedMerchants:settings.excluded??[]});
@@ -87,6 +89,10 @@ export async function system(t:TestContext) {
         async order(ids:string[],configuration:{id?:string;role?:Settings;destination?:string}={}) {
             return doIt('/orders',{id:configuration.id??'sale',destination:configuration.destination??'buyer',policy:'std',
                 items:ids.map(id=>object(id))},{role:'merchant',...configuration.role});
+        },
+        async pearlOrder(ids:string[],configuration:{id?:string;destination?:string}={}) {            return doIt('/orders',{id:configuration.id??'sale',destination:configuration.destination??'buyer',policy:'std',
+                items:ids.map(id=>({id,label:'tag-'+id,material:'pearl',appearance:'浅白椭圆',weightMg:8200}))},
+                {role:'merchant'});
         },
         async receive(id:string) {
             return doIt('/items/'+id+'/receive',intake(id));
@@ -108,12 +114,22 @@ export async function system(t:TestContext) {
             return doIt('/items/'+id+'/certificate',{id:'cert-'+id,report:'report-'+id,expected});
         },
         piece:(id:string,expected=7)=>({item:id,seal:'seal-'+id,expected,photos:[photo('ship-'+id)]}),
-        async ready(id:string) {
+        piecesOf:(ids:string[],expected:number)=>ids.map(id=>({item:id,seal:'seal-'+id,expected,
+            photos:[photo('load-'+id)]})),        async ready(id:string) {
             await doIt('/items/'+id+'/receive',intake(id));
             await doIt('/items/'+id+'/assign',{id:'lab-'+id,expected:2});
             await doIt('/assignments/lab-'+id+'/sample',{expected:3,seal:'seal-'+id,photos:[photo('out-'+id)]});
             await doIt('/assignments/lab-'+id+'/report',{id:'report-'+id,expected:4,seal:'seal-'+id,measuredMg:8201,
                 identifiedMaterial:'jade',findings:findings()},{role:'lab'});
+            await doIt('/assignments/lab-'+id+'/return',{expected:5,seal:'seal-'+id,photos:[photo('back-'+id)]},{role:'lab'});
+            return doIt('/items/'+id+'/certificate',{id:'cert-'+id,report:'report-'+id,expected:6});
+        },
+        async readyPearl(id:string) {
+            await doIt('/items/'+id+'/receive',intake(id,{label:'tag-'+id,appearance:'浅白椭圆'}));
+            await doIt('/items/'+id+'/assign',{id:'lab-'+id,expected:2});
+            await doIt('/assignments/lab-'+id+'/sample',{expected:3,seal:'seal-'+id,photos:[photo('out-'+id)]});
+            await doIt('/assignments/lab-'+id+'/report',{id:'report-'+id,expected:4,seal:'seal-'+id,measuredMg:8201,
+                identifiedMaterial:'pearl',findings:findings()},{role:'lab'});
             await doIt('/assignments/lab-'+id+'/return',{expected:5,seal:'seal-'+id,photos:[photo('back-'+id)]},{role:'lab'});
             return doIt('/items/'+id+'/certificate',{id:'cert-'+id,report:'report-'+id,expected:6});
         },
